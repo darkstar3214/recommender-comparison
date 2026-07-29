@@ -1,0 +1,5 @@
+scikit-surprise==1.1.5
+pandas
+numpy
+scipy
+matplotlib

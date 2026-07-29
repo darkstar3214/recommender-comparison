@@ -1,0 +1,666 @@
+\documentclass[11pt, a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{geometry}
+\geometry{a4paper, margin=2.5cm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning}
+\usepackage{caption}
+\usepackage{xcolor}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=black,
+    urlcolor=blue
+}
+
+\title{Comparing Collaborative Filtering Approaches\\for Recommender Systems}
+\author{Mussadiq Ali Soomro\\Computer Science Project}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Recommender systems are widely used across streaming and e-commerce platforms,
+yet practical comparisons between recommendation strategies are often reported
+only in terms of aggregate accuracy, obscuring how these methods perform under
+different data conditions. Prior work by Sarwar et al.\ and Koren et al.\
+established memory-based collaborative filtering and matrix factorization as
+two dominant approaches, but comparative studies rarely stratify results by
+data sparsity, i.e.\ by distinguishing performance for well-established users
+from performance for new users with little rating history (the cold-start
+problem). Addressing that gap, this work implements and compares both
+approaches on the MovieLens 100k dataset, evaluating standard error metrics
+(RMSE, MAE) together with ranking metrics (Precision@K, Recall@K), stratified
+across user activity levels. Preliminary results show that matrix
+factorization (SVD) outperforms item-based memory filtering on every metric
+in absolute terms (RMSE 0.935 vs.\ 1.026), a difference confirmed as
+statistically significant by a paired $t$-test, but its relative advantage
+\emph{narrows} for cold-start users: SVD's error increases by 10.6\% between
+warm- and cold-start users, compared to only 5.0\% for the memory-based
+method. Aggregate metrics alone would have hidden this situation-dependent
+trade-off entirely, and surfacing it is the core contribution of this work.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ======================================================================
+\section{Introduction}
+% ======================================================================
+
+Every time a user opens Netflix, browses Amazon, or scrolls through a music
+streaming app, a recommender system decides what to surface next. These
+systems are among the most economically consequential applications of
+machine learning in production today: the Netflix Prize competition alone
+offered \$1{,}000{,}000 for a 10\% improvement in recommendation accuracy
+\cite{koren2009matrix}. Yet the everyday user rarely understands how these
+systems work, and the practitioner choosing between implementations is
+rarely given clear guidance on how the available algorithmic approaches
+actually compare in practice. Herlocker et al.\ \cite{herlocker2004evaluating}
+note a similar gap in their review of recommender-system evaluation
+practices.
+
+Collaborative filtering (CF) is the dominant paradigm behind these systems:
+it infers a user's preferences not from the content of items but from
+patterns of agreement across many users' historical ratings. Within CF, two
+broad families of methods have emerged since the 1990s. \emph{Memory-based}
+(or neighborhood-based) methods compute similarity directly between users or
+items from the raw ratings matrix and predict new ratings from the
+weighted opinions of the most similar neighbors. \emph{Model-based} methods
+take a different approach. Most notably, matrix factorization learns a
+small number of latent factors that compactly explain the observed
+ratings, then uses those factors to predict ratings that have not yet
+been observed.
+
+Both families are well established and widely deployed, and both have
+strengths that are frequently mentioned in passing (memory-based methods
+are simple and interpretable, matrix factorization scales better and
+typically achieves lower error) without being rigorously demonstrated
+side by side under controlled, reproducible conditions. In particular, the
+\emph{cold-start problem} (the difficulty of making good
+recommendations for users or items with little historical data) is often
+discussed qualitatively but is less frequently quantified as a stratified
+comparison between competing methods on the same dataset and evaluation
+protocol.
+
+\subsection{Research Questions}
+This project investigates the following concrete questions:
+
+\begin{itemize}
+    \item \textbf{RQ1:} How do memory-based collaborative filtering and
+    matrix factorization compare on standard rating-prediction accuracy
+    metrics (RMSE, MAE)?
+    \item \textbf{RQ2:} How do they compare on ranking-based metrics
+    (Precision@K, Recall@K), which better reflect the practical usefulness
+    of a recommendation list than raw prediction error?
+    \item \textbf{RQ3:} Does the relative performance of the two methods
+    change for users with sparse rating histories (cold-start users)
+    compared to users with rich histories (warm-start / power users)?
+\end{itemize}
+
+\subsection{Report Structure}
+Section~\ref{sec:related} reviews prior work establishing both
+methods and situates this project's contribution relative to existing
+comparative studies, before Section~\ref{sec:background} introduces the
+technical concepts needed to understand both approaches and the
+evaluation metrics used. Section~\ref{sec:method} describes the
+experimental methodology and Section~\ref{sec:implementation} the
+software implementation. Section~\ref{sec:testing} covers validation,
+Section~\ref{sec:results} presents results, and
+Section~\ref{sec:conclusion} concludes with future work.
+
+
+% ======================================================================
+\section{Related Work}
+\label{sec:related}
+% ======================================================================
+
+Collaborative filtering as a concept was first articulated by
+Goldberg et al.\ \cite{goldberg1992tapestry} in the Tapestry system, which
+allowed users to annotate documents and let others filter based on those
+annotations. The GroupLens project subsequently formalized automated,
+neighborhood-based CF for Usenet news \cite{resnick1994grouplens}, laying
+the groundwork for the memory-based approach used throughout this project.
+
+Sarwar et al.\ \cite{sarwar2001item} demonstrated that computing similarity
+between \emph{items} rather than \emph{users} produces a memory-based method
+that scales far better in practice. The item-item similarity matrix is
+comparatively stable and can be precomputed offline, and this item-based
+approach became the foundation of large-scale industrial systems, most
+famously Amazon's "customers who bought this also bought" feature. This
+project's memory-based implementation follows the item-based formulation
+from Sarwar et al.
+
+Model-based collaborative filtering using matrix factorization was
+popularized at scale by the Netflix Prize competition. Koren, Bell and
+Volinsky \cite{koren2009matrix} provide the canonical overview of latent
+factor models for recommendation, showing that factorizing the sparse
+rating matrix into low-dimensional user and item factor matrices via
+gradient-descent-based optimization consistently outperformed classical
+nearest-neighbor techniques on the Netflix dataset, while also
+accommodating extensions such as implicit feedback and temporal dynamics.
+The SVD variant implemented in Section~\ref{sec:method} follows this
+formulation.
+
+The cold-start problem was formally studied by Schein et al.\
+\cite{schein2002methods}, who benchmarked several methods (including
+memory-based approaches) specifically on their ability to recommend items
+with no or very few existing ratings, and proposed evaluation
+methodologies designed for this setting. Their central claim, that
+cold-start performance cannot be assumed to track aggregate performance
+and must be measured separately, is the rationale behind the stratified
+evaluation used later in this report.
+
+Several existing studies compare memory-based and model-based CF
+empirically (e.g.\ general recommender-system surveys building on
+\cite{koren2009matrix} and \cite{sarwar2001item}), typically reporting
+that matrix factorization achieves lower aggregate RMSE. However, these
+comparisons are usually conducted at the level of overall dataset
+performance and do not commonly report how each method's \emph{relative}
+performance changes as a function of user rating-history length within the
+same experiment. That gap is precisely what this project targets: rather
+than asking only "which method wins overall", it asks "under which data
+conditions does the ranking between methods hold, and does it change".
+
+Finally, all experiments in this project use the MovieLens 100k dataset,
+collected and maintained by GroupLens Research and documented by Harper and
+Konstan \cite{harper2015movielens}, who provide guidance on best practices
+and known limitations of the dataset that this project's discussion section
+returns to.
+
+
+% ======================================================================
+\section{Technical Background}
+\label{sec:background}
+% ======================================================================
+
+\subsection{The Rating Matrix and Sparsity}
+Collaborative filtering operates on a matrix $R \in \mathbb{R}^{m \times n}$
+where $m$ is the number of users and $n$ is the number of items, and each
+entry $R_{ui}$ is the rating user $u$ gave item $i$, if observed. In
+practice, users rate only a tiny fraction of all items: the MovieLens 100k
+dataset used in this project contains 943 users, 1682 items, and 100{,}000
+ratings, i.e.\ a matrix that is
+$1 - \frac{100{,}000}{943 \times 1682} \approx 93.7\%$ sparse. This
+sparsity is the central practical challenge both families of methods must
+address, and it is felt most acutely for the small subset of users or
+items with very few ratings: the cold-start setting.
+
+\subsection{Memory-Based Collaborative Filtering}
+Memory-based methods make no assumption about the underlying structure of
+user preferences; they operate directly on the observed ratings by
+computing similarity between rows (user-based) or columns (item-based) of
+$R$. This project uses the item-based variant, following Sarwar et
+al.\ \cite{sarwar2001item}. The similarity between two items $i$ and $j$ is
+computed using cosine similarity over the ratings vectors of users who
+rated both items:
+\begin{equation}
+    \text{sim}(i, j) = \frac{\sum_{u \in U_{ij}} R_{ui} R_{uj}}
+    {\sqrt{\sum_{u \in U_{ij}} R_{ui}^2} \sqrt{\sum_{u \in U_{ij}} R_{uj}^2}}
+\end{equation}
+where $U_{ij}$ is the set of users who rated both $i$ and $j$. A predicted
+rating $\hat{R}_{ui}$ is then computed as a similarity-weighted average of
+user $u$'s ratings for the $k$ most similar items to $i$:
+\begin{equation}
+    \hat{R}_{ui} = \frac{\sum_{j \in N_k(i)} \text{sim}(i,j) \cdot R_{uj}}
+    {\sum_{j \in N_k(i)} |\text{sim}(i,j)|}
+\end{equation}
+
+\subsection{Model-Based Collaborative Filtering: Matrix Factorization}
+Matrix factorization instead assumes that ratings are explained by a small
+number of latent factors (e.g.\ implicit notions like "how much action a
+movie has" or "how much a user likes ensemble casts", though the factors
+are never explicitly labeled). The rating matrix is approximated as the
+product of two low-rank matrices:
+\begin{equation}
+    R \approx P Q^{\top}, \quad P \in \mathbb{R}^{m \times f},\ Q \in \mathbb{R}^{n \times f}
+\end{equation}
+where $f \ll \min(m,n)$ is the number of latent factors. Each predicted
+rating is the dot product of the corresponding user and item factor
+vectors, typically with user and item bias terms added:
+\begin{equation}
+    \hat{R}_{ui} = \mu + b_u + b_i + p_u^{\top} q_i
+\end{equation}
+where $\mu$ is the global average rating and $b_u, b_i$ are user/item bias
+terms. The factor matrices are learned by minimizing regularized squared
+error over the \emph{observed} ratings only, using stochastic gradient
+descent \cite{koren2009matrix}:
+\begin{equation}
+    \min_{P,Q,b} \sum_{(u,i) \in \text{observed}} \left( R_{ui} - \hat{R}_{ui} \right)^2
+    + \lambda \left( \|p_u\|^2 + \|q_i\|^2 + b_u^2 + b_i^2 \right)
+\end{equation}
+
+\subsection{Evaluation Metrics}
+\textbf{Rating prediction accuracy} is measured with:
+\begin{align}
+    \text{RMSE} &= \sqrt{\frac{1}{|T|}\sum_{(u,i) \in T} (R_{ui} - \hat{R}_{ui})^2} \\
+    \text{MAE} &= \frac{1}{|T|}\sum_{(u,i) \in T} |R_{ui} - \hat{R}_{ui}|
+\end{align}
+where $T$ is the held-out test set. RMSE penalizes large errors more
+heavily than MAE.
+
+\textbf{Ranking quality} is measured with Precision@K and Recall@K, which
+better reflect real-world usefulness: a system can have low RMSE while
+still failing to rank the few genuinely relevant items at the top of a
+recommendation list. Following standard practice, an item is treated as
+"relevant" if its true rating is at least 3.5 (on the 1--5 scale), and
+"recommended" if its predicted rating is at least 3.5 among a user's top-$K$
+predictions:
+\begin{align}
+    \text{Precision@K} &= \frac{|\{\text{recommended} \cap \text{relevant}\}|}{|\{\text{recommended}\}|} \\
+    \text{Recall@K} &= \frac{|\{\text{recommended} \cap \text{relevant}\}|}{|\{\text{relevant}\}|}
+\end{align}
+Both metrics, and the general question of how to measure recommendation
+quality in a way that reflects real usefulness rather than raw error, follow
+the evaluation framework proposed by Herlocker et al.\ \cite{herlocker2004evaluating}.
+
+\subsection{Strengths and Limitations of Each Approach}
+Table~\ref{tab:strengths-limitations} summarizes why both methods are
+studied here rather than treating one as a strict replacement for the
+other: each makes a different trade-off, and which trade-off is
+preferable depends on the deployment context (e.g.\ how much rating
+history is typically available, how often the item catalogue changes, and
+whether predictions need to be explainable to the end user).
+
+\begin{table}[h]
+\centering
+\caption{Strengths and limitations of memory-based CF vs.\ matrix factorization}
+\label{tab:strengths-limitations}
+\begin{tabular}{lp{5.2cm}p{5.2cm}}
+\toprule
+ & \textbf{Memory-based (item-based KNN)} & \textbf{Matrix Factorization (SVD)} \\
+\midrule
+Interpretability & High: a recommendation can be explained directly ("recommended because you liked similar items") & Low: predictions come from latent factors with no inherent human-readable meaning \\
+\addlinespace
+Training cost & None: similarities can be computed directly from the ratings matrix & Requires iterative optimization (gradient descent over multiple epochs) \\
+\addlinespace
+Scalability & Similarity matrix grows with catalogue size; item-item similarity can be precomputed offline \cite{sarwar2001item} & Fixed number of latent factors regardless of catalogue size; scales better to large, growing catalogues \cite{koren2009matrix} \\
+\addlinespace
+Accuracy on this dataset & Lower (Section~\ref{sec:results}) & Higher (Section~\ref{sec:results}) \\
+\addlinespace
+Cold-start robustness & Degrades comparatively \emph{less} in relative terms under sparsity (Section~\ref{sec:results}) & Degrades comparatively \emph{more} in relative terms under sparsity, despite remaining more accurate in absolute terms \\
+\addlinespace
+Updatability & New ratings can be incorporated incrementally without retraining & Typically requires retraining (or incremental factor updates) to incorporate new ratings \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+This table is revisited directly in Section~\ref{sec:results}, where the
+cold-start robustness row is the project's central empirical finding
+rather than an assumption.
+
+
+% ======================================================================
+\section{Method}
+\label{sec:method}
+% ======================================================================
+
+\subsection{Overview}
+Figure~\ref{fig:workflow} shows the overall experimental pipeline. Both
+models are trained and evaluated under an identical protocol so that any
+observed difference in performance can be attributed to the modeling
+approach rather than to differences in data handling.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+    node distance=1.0cm and 7cm,
+    box/.style={rectangle, rounded corners, draw=black, thick, minimum width=3.2cm, minimum height=1cm, align=center, fill=blue!6},
+    decision/.style={rectangle, rounded corners, draw=black, thick, minimum width=3.6cm, minimum height=1cm, align=center, fill=orange!10},
+    arrow/.style={-{Stealth[length=2.5mm]}, thick}
+]
+\node[box] (data) {MovieLens 100k\\(100{,}000 ratings)};
+\node[box, below=of data] (split) {Train/Test Split\\(80/20, seed fixed)};
+\node[decision, below left=1.1cm and -0.7cm of split] (mem) {Memory-Based CF\\(Item-based KNN,\\cosine similarity)};
+\node[decision, below right=1.1cm and -0.7cm of split] (mf) {Matrix Factorization\\(SVD, 100 factors,\\20 epochs)};
+\node[box, below=3cm of split] (eval) {Evaluation\\RMSE, MAE,\\Precision@K, Recall@K};
+\node[box, below=of eval] (strat) {Stratified Analysis\\Cold-start vs.\\Warm-start users};
+\node[box, below=of strat, fill=green!10] (compare) {Comparison \& Discussion};
+
+\draw[arrow] (data) -- (split);
+\draw[arrow] (split) -- (mem);
+\draw[arrow] (split) -- (mf);
+\draw[arrow] (mem) |- (eval);
+\draw[arrow] (mf) |- (eval);
+\draw[arrow] (eval) -- (strat);
+\draw[arrow] (strat) -- (compare);
+\end{tikzpicture}
+\caption{Experimental workflow. Both models are trained and evaluated on
+identical data splits so that observed performance differences can be
+attributed to the modeling approach.}
+\label{fig:workflow}
+\end{figure}
+
+\subsection{Data Splitting}
+Ratings are split 80/20 into training and test sets using a fixed random
+seed (42) for reproducibility. A single held-out split is used for the
+detailed ranking and stratified analyses (Sections~\ref{sec:results}), and
+5-fold cross-validation is additionally run to confirm that RMSE/MAE
+results are stable across different splits rather than an artifact of one
+particular partition.
+
+\subsection{Defining Cold-Start}
+Rather than using an arbitrary fixed cutoff, cold-start and warm-start
+users are defined empirically from the distribution of ratings-per-user in
+the full dataset: \emph{cold-start} users are those in the bottom 20th
+percentile of rating count (users with $\leq 29$ ratings), and
+\emph{warm-start} users are those in the top 20th percentile ($\geq 172$
+ratings). This threshold choice is stated explicitly here so that it is
+transparent and reproducible, rather than an arbitrary round number.
+Note that because MovieLens 100k was already filtered by GroupLens to
+include only users with at least 20 ratings \cite{harper2015movielens},
+the "cold-start" users studied here are cold \emph{relative to this
+dataset's population}, not absolute new users with zero history; this
+distinction is returned to in the discussion.
+
+\subsection{Model Configuration}
+\begin{itemize}
+    \item \textbf{Memory-based:} item-based KNN (\texttt{KNNBasic} in
+    \texttt{scikit-surprise}) with cosine similarity and $k=40$ neighbors.
+    \item \textbf{Model-based:} SVD (\texttt{surprise.SVD}) with $f = 100$
+    latent factors and 20 training epochs, matching typical configurations
+    reported in the literature for this dataset size \cite{koren2009matrix}.
+\end{itemize}
+No extensive hyperparameter search was performed for this draft; this is
+listed as future work in Section~\ref{sec:conclusion}.
+
+
+% ======================================================================
+\section{Implementation}
+\label{sec:implementation}
+% ======================================================================
+
+\subsection{Technology Stack}
+The project is implemented in \textbf{Python 3.12}, using:
+\begin{itemize}
+    \item \texttt{scikit-surprise} \cite{hug2020surprise} -- provides
+    ready-made, well-tested implementations of both \texttt{KNNBasic} and
+    \texttt{SVD} with a shared training/testing interface, which is
+    essential for a fair, apples-to-apples comparison.
+    \item \texttt{pandas} / \texttt{numpy} -- data loading and stratified
+    metric computation.
+    \item \texttt{scipy.stats} -- the paired $t$-test used in
+    Section~\ref{sec:testing} to check statistical significance.
+    \item \texttt{matplotlib} -- result visualization.
+\end{itemize}
+This stack was chosen deliberately over a from-scratch implementation:
+the goal of the project is a rigorous \emph{comparison} of established
+methods, not a reimplementation of well-understood algorithms, and
+established libraries reduce the risk of subtle bugs in the similarity or
+factorization computations affecting the validity of the comparison.
+
+\subsection{Code Structure}
+The public GitHub repository (see Section~\ref{sec:testing}) is organized
+as follows:
+
+\begin{verbatim}
+recommender-comparison/
+|-- data/ml-100k/          # MovieLens 100k raw data
+|-- experiment.py          # main experiment: training + evaluation
+|-- metrics.py             # Precision@K / Recall@K implementation
+|-- tests.py               # unit tests for metrics.py (5 tests, all passing)
+|-- make_plots.py          # generates result figures
+|-- results.json           # saved numeric results
+|-- results/               # generated figures
+`-- report/                # LaTeX source for this report
+\end{verbatim}
+
+\subsection{Key Implementation Detail: Precision/Recall@K}
+\texttt{scikit-surprise} does not provide Precision@K/Recall@K natively, so
+these were implemented directly following the standard formulation: for
+each user, predictions in the test set are ranked by predicted rating, and
+precision/recall are computed over the top-$K=10$ predictions using a
+relevance threshold of 3.5, then averaged across all users with at least
+one relevant item.
+
+
+% ======================================================================
+\section{Testing}
+\label{sec:testing}
+% ======================================================================
+
+Correctness of the experimental methodology was validated in four ways:
+
+\begin{enumerate}
+    \item \textbf{Sanity-checking against published results.} The SVD
+    model's cross-validated RMSE of $0.935 \pm 0.004$ falls within the range
+    typically reported for SVD-based models on MovieLens 100k in the
+    literature (commonly $\approx 0.92$--$0.94$), which is a strong signal
+    that the data loading, splitting, and model configuration are correct
+    and free of leakage or off-by-one errors.
+
+    \item \textbf{Cross-validation for robustness.} 5-fold cross-validation
+    was used (rather than a single train/test split) to confirm that
+    reported RMSE/MAE differences between models are stable and not an
+    artifact of one particular random partition; standard deviations across
+    folds were small (RMSE std.\ $\leq 0.004$ for both models). Both models
+    were evaluated on \emph{identical} folds (a paired design, built with a
+    fixed-seed \texttt{KFold} splitter rather than calling each model's
+    evaluation separately), which is what makes the paired significance
+    test below valid.
+
+    \item \textbf{Paired significance testing.} A paired $t$-test was run
+    across the 5 per-fold RMSE (and separately MAE) scores of the two
+    models, testing the null hypothesis that the mean per-fold difference
+    is zero. The result was $t = 163.5$, $p < 0.001$ for RMSE and
+    $t = 95.6$, $p < 0.001$ for MAE, so the observed advantage of SVD over
+    the memory-based method is very unlikely to be due to sampling
+    variance across folds, rather than a claim resting on the point
+    estimate alone.
+
+    \item \textbf{Unit tests for the custom metric implementation.}
+    \texttt{scikit-surprise} \cite{hug2020surprise} does not provide
+    Precision@K/Recall@K natively, so this project's implementation
+    (\texttt{metrics.py}) was verified with five automated unit tests in
+    \texttt{tests.py}, including a hand-worked example (a synthetic user
+    with five rated items, $k=3$, threshold$=3.5$, with precision and
+    recall computed by hand in the test's docstring and checked against
+    the code's output) and edge cases such as a user with zero relevant
+    items or zero recommended items, where the metric must return $0.0$
+    rather than raising a division-by-zero error. All five tests pass.
+\end{enumerate}
+
+The code and results in this draft are available at:
+\url{https://github.com/darkstar3214/recommender-comparison}.
+
+
+% ======================================================================
+\section{Results}
+\label{sec:results}
+% ======================================================================
+
+\subsection{Rating Prediction Accuracy (RQ1)}
+Table~\ref{tab:rmse-mae} and Figure~\ref{fig:rmse-mae} report RMSE and MAE
+for both methods, averaged over 5-fold cross-validation.
+
+\begin{table}[h]
+\centering
+\caption{Rating prediction accuracy (5-fold cross-validation, mean $\pm$ std.\ dev.)}
+\label{tab:rmse-mae}
+\begin{tabular}{lcc}
+\toprule
+Method & RMSE & MAE \\
+\midrule
+Item-based KNN (memory-based) & $1.026 \pm 0.003$ & $0.811 \pm 0.004$ \\
+SVD (matrix factorization)    & $0.935 \pm 0.004$ & $0.737 \pm 0.003$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/fig1_rmse_mae.png}
+\caption{RMSE and MAE for both methods (5-fold cross-validation, error bars show std.\ dev.\ across folds).}
+\label{fig:rmse-mae}
+\end{figure}
+
+SVD achieves lower error than the memory-based method on both metrics,
+consistent with prior findings on this dataset \cite{koren2009matrix}. A
+paired $t$-test across the 5 cross-validation folds confirms this
+difference is statistically significant rather than an artifact of a
+particular data split: for RMSE, $t(4) = 163.5$, $p < 0.001$; for MAE,
+$t(4) = 95.6$, $p < 0.001$ (full details in Section~\ref{sec:testing}).
+
+\subsection{Ranking Quality (RQ2)}
+Figure~\ref{fig:precision-recall} shows Precision@10 and Recall@10 for both
+methods on the held-out test split. The gap between the two methods is
+considerably larger here than for RMSE/MAE: SVD's Precision@10 (0.71) is
+substantially higher than the memory-based method's (0.57), suggesting
+that the memory-based method's rating-prediction error, while only
+moderately worse in RMSE terms, translates into noticeably poorer top-$K$
+recommendation lists.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\textwidth]{figures/fig2_precision_recall.png}
+\caption{Precision@10 and Recall@10 for both methods.}
+\label{fig:precision-recall}
+\end{figure}
+
+\subsection{Cold-Start Stratified Analysis (RQ3)}
+Figure~\ref{fig:coldstart} and Table~\ref{tab:coldstart} report RMSE
+separately for cold-start users ($\leq 29$ ratings, $n=986$ test
+predictions) and warm-start users ($\geq 172$ ratings, $n=10{,}301$ test
+predictions).
+
+\begin{table}[h]
+\centering
+\caption{RMSE stratified by user activity level}
+\label{tab:coldstart}
+\begin{tabular}{lccc}
+\toprule
+Method & Cold-start RMSE & Warm-start RMSE & Relative degradation \\
+\midrule
+Item-based KNN & 1.080 & 1.029 & 5.0\% \\
+SVD            & 1.017 & 0.919 & 10.6\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\textwidth]{figures/fig3_coldstart.png}
+\caption{RMSE for cold-start vs.\ warm-start users, by method.}
+\label{fig:coldstart}
+\end{figure}
+
+The central finding of this project sits in these numbers. SVD remains
+more accurate than the memory-based method in absolute terms even for
+cold-start users (1.017 vs.\ 1.080), but its \emph{relative} advantage
+shrinks under sparsity: SVD's error increases by 10.6\% moving from
+warm- to cold-start users, more than double the memory-based method's
+5.0\% degradation. The memory-based method is therefore comparatively
+more \emph{robust} to sparsity, even though it is never the more accurate
+method in absolute terms on this dataset. That nuance is invisible from
+aggregate metrics alone, and it is the direct motivation for the
+stratified evaluation methodology used here.
+
+
+% ======================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ======================================================================
+
+\subsection{Summary}
+This project compared item-based memory collaborative filtering against
+SVD-based matrix factorization on the MovieLens 100k dataset. Matrix
+factorization was more accurate on every metric evaluated, both rating
+prediction (RMSE, MAE) and ranking quality (Precision@K, Recall@K),
+confirming the now well-established advantage of latent-factor models
+\cite{koren2009matrix}. However, this project's stratified analysis shows
+that this advantage is not uniform across user populations: SVD's relative
+error increase for cold-start users is more than double that of the
+memory-based method, indicating that the memory-based method degrades more
+gracefully under sparsity even though it never becomes the more accurate
+choice in absolute terms within this dataset.
+
+\subsection{Limitations}
+\begin{itemize}
+    \item MovieLens 100k already filters out true cold-start users (those
+    with fewer than 20 ratings), so the "cold-start" condition studied here
+    is relative rather than absolute; results may differ for genuinely new
+    users with zero or near-zero history.
+    \item Results are reported on a single domain (movies); generalization
+    to other recommendation domains (e-commerce, music) is not established
+    by this experiment.
+    \item No extensive hyperparameter tuning (e.g.\ number of latent
+    factors, number of neighbors) was performed; reported results reflect
+    literature-typical default configurations rather than dataset-optimized
+    ones.
+\end{itemize}
+
+\subsection{Future Work}
+If time permits, this project could be extended by:
+\begin{itemize}
+    \item Tuning hyperparameters for both models (grid search over $k$ for
+    KNN and $f$ for SVD) to check whether the cold-start robustness gap
+    persists after tuning.
+    \item Repeating the comparison on a second dataset (e.g.\ MovieLens 1M
+    or a non-movie domain) to test generalizability of the findings.
+    \item Including a third method, such as a hybrid model combining
+    memory- and model-based predictions, to test whether it can retain
+    SVD's absolute accuracy while matching the memory-based method's
+    cold-start robustness.
+    \item Extending the stratified analysis to item cold-start (new items
+    with few ratings), not only user cold-start.
+\end{itemize}
+
+
+% ======================================================================
+\begin{thebibliography}{9}
+
+\bibitem{goldberg1992tapestry}
+D.~Goldberg, D.~Nichols, B.~M.\ Oki, and D.~Terry.
+\textit{Using collaborative filtering to weave an information tapestry}.
+Communications of the ACM, 35(12):61--70, 1992.
+
+\bibitem{resnick1994grouplens}
+P.~Resnick, N.~Iacovou, M.~Suchak, P.~Bergstrom, and J.~Riedl.
+\textit{GroupLens: An open architecture for collaborative filtering of netnews}.
+In Proceedings of the ACM Conference on Computer Supported Cooperative Work
+(CSCW), pages 175--186, 1994.
+
+\bibitem{sarwar2001item}
+B.~M.\ Sarwar, G.~Karypis, J.~A.\ Konstan, and J.~Riedl.
+\textit{Item-based collaborative filtering recommendation algorithms}.
+In Proceedings of the 10th International Conference on World Wide Web
+(WWW), pages 285--295, 2001.
+
+\bibitem{koren2009matrix}
+Y.~Koren, R.~Bell, and C.~Volinsky.
+\textit{Matrix factorization techniques for recommender systems}.
+IEEE Computer, 42(8):30--37, 2009.
+
+\bibitem{schein2002methods}
+A.~I.\ Schein, A.~Popescul, L.~H.\ Ungar, and D.~M.\ Pennock.
+\textit{Methods and metrics for cold-start recommendations}.
+In Proceedings of the 25th Annual International ACM SIGIR Conference on
+Research and Development in Information Retrieval, pages 253--260, 2002.
+
+\bibitem{harper2015movielens}
+F.~M.\ Harper and J.~A.\ Konstan.
+\textit{The MovieLens datasets: History and context}.
+ACM Transactions on Interactive Intelligent Systems, 5(4):19:1--19:19, 2015.
+
+\bibitem{herlocker2004evaluating}
+J.~L.\ Herlocker, J.~A.\ Konstan, L.~G.\ Terveen, and J.~T.\ Riedl.
+\textit{Evaluating collaborative filtering recommender systems}.
+ACM Transactions on Information Systems, 22(1):5--53, 2004.
+
+\bibitem{hug2020surprise}
+N.~Hug.
+\textit{Surprise: A Python library for recommender systems}.
+Journal of Open Source Software, 5(52):2174, 2020.
+
+\end{thebibliography}
+
+\end{document}
